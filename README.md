@@ -22,8 +22,8 @@
 
 ```bash
 # 克隆仓库
-git clone <your-repo-url>
-cd mcp-agent-env
+git clone https://github.com/WeiLaiR/mcp-agent-CLI.git
+cd mcp-agent-CLI
 
 # 安装依赖
 uv sync
@@ -31,27 +31,54 @@ uv sync
 
 ## ⚙️ 配置
 
-### 1. 设置 LLM API
+### LLM 配置
 
-**方式一：环境变量（推荐）**
+系统支持三种配置方式（按优先级从高到低）：
+
+| 优先级 | 方式 | 说明 |
+|--------|------|------|
+| 1 | 环境变量 | 推荐用于生产环境 |
+| 2 | 配置文件 | 推荐用于开发环境 |
+| 3 | 默认值 | 仅作为降级方案 |
+
+#### 方式一：环境变量（推荐）
 
 ```bash
 # Windows
-set MCP_LLM_BASE_URL=http://192.1.1.4:8586/v1
-set MCP_LLM_MODEL=GLM-4.7-Flash
+set MCP_LLM_BASE_URL=your_base_url
+set MCP_LLM_MODEL=your_model
 set MCP_LLM_API_KEY=your_api_key
 
 # Linux/Mac
-export MCP_LLM_BASE_URL=http://192.1.1.4:8586/v1
-export MCP_LLM_MODEL=GLM-4.7-Flash
+export MCP_LLM_BASE_URL=your_base_url
+export MCP_LLM_MODEL=your_model
 export MCP_LLM_API_KEY=your_api_key
 ```
 
-**方式二：配置文件**
+#### 方式二：配置文件
 
-复制 `mcp_agent.secrets.yaml.example` (需自行创建) 并填入你的密钥。
+1. 编辑 `mcp_agent.config.yaml`：
 
-### 2. MCP 服务器
+```yaml
+llm:
+  base_url: your_base_url
+  model: your_model
+```
+
+2. 复制 `mcp_agent.secrets.yaml.example` 为 `mcp_agent.secrets.yaml`：
+
+```bash
+cp mcp_agent.secrets.yaml.example mcp_agent.secrets.yaml
+```
+
+3. 编辑 `mcp_agent.secrets.yaml` 填入 API Key：
+
+```yaml
+llm:
+  api_key: "your_api_key"
+```
+
+### MCP 服务器
 
 系统已预配置以下 MCP 服务器：
 
@@ -96,22 +123,22 @@ python src\mcp_demo.py
 ## 📁 项目结构
 
 ```
-mcp-agent-env/
+mcp-agent-CLI/
 ├── src/
+│   ├── __init__.py
 │   ├── cli.py              # CLI 交互界面
+│   ├── config.py           # 配置管理模块
 │   ├── mcp_demo.py         # 主程序
 │   ├── streaming_llm.py    # 流式 LLM 实现
 │   └── workflows.py        # 工作流管理
-├── mcp_agent.config.yaml   # MCP 配置
+├── mcp_agent.config.yaml           # MCP 配置
+├── mcp_agent.secrets.yaml.example  # 密钥配置模板
 ├── pyproject.toml          # 项目配置
 ├── uv.lock                 # 依赖锁文件
-├── CLAUDE.md               # 开发文档
-└── AGENTS.md               # Agent 文档
+└── README.md               # 项目说明
 ```
 
-## 🔧 开发
-
-详细开发指南请参考 [CLAUDE.md](./CLAUDE.md)
+## 🔧 自定义配置
 
 ### 添加新的 MCP 服务器
 
@@ -119,11 +146,23 @@ mcp-agent-env/
 2. 在 Agent 的 `server_names` 中添加服务器名称
 3. 在 `src/cli.py` 的 `TOOL_DESCRIPTIONS` 中添加工具描述
 
+### 配置优先级示例
+
+```
+环境变量 > mcp_agent.config.yaml > mcp_agent.secrets.yaml
+```
+
+例如：
+- 环境变量设置了 `MCP_LLM_MODEL=gpt-4`
+- 配置文件设置了 `model=gpt-4o-mini`
+- 最终使用 `gpt-4`（环境变量优先）
+
 ## 📄 许可
 
 MIT License
 
-## 🙏 致谢
+## 🔗 相关链接
 
+- [GitHub 仓库](https://github.com/WeiLaiR/mcp-agent-CLI)
 - [mcp-agent](https://github.com/lastmile-ai/mcp-agent) - MCP 框架
 - [Model Context Protocol](https://modelcontextprotocol.io/) - 通信协议

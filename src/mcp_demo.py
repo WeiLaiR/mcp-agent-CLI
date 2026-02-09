@@ -10,7 +10,6 @@ MCP Agent CLI Demo - 使用 mcp-agent 框架重构的主程序
 """
 
 import asyncio
-import os
 import sys
 from pathlib import Path
 from typing import Optional
@@ -25,22 +24,7 @@ from mcp_agent.logging.logger import LoggingConfig
 from src.cli import CLIInterface
 from src.workflows import WorkflowManager, WorkflowMode
 from src.streaming_llm import create_streaming_llm
-
-
-# ================== 配置 ==================
-# LLM 配置（可通过环境变量覆盖）
-LLM_BASE_URL = os.getenv("MCP_LLM_BASE_URL", "http://192.1.1.4:8586/v1")
-LLM_MODEL = os.getenv("MCP_LLM_MODEL", "GLM-4.7-Flash")
-LLM_API_KEY = os.getenv("MCP_LLM_API_KEY", "ABCDEFG")
-
-# 工作目录
-WORKING_DIR = os.getcwd()
-
-# 最大工具调用轮次
-MAX_TOOL_ROUNDS = 20
-
-# 流式输出超时检测（秒）
-STREAM_TIMEOUT = 12
+from src.config import get_llm_config, get_app_config
 
 
 class MCPDemoApp:
@@ -52,14 +36,29 @@ class MCPDemoApp:
         self.workflow_manager: Optional[WorkflowManager] = None
         self.running = True
 
+        # 加载配置
+        self._llm_config = get_llm_config()
+        self._app_config = get_app_config()
+
     async def run(self):
         """运行主程序"""
+        # 验证配置
+        if not self._llm_config.validate():
+            errors = self._llm_config.get_validation_errors()
+            self.cli.print_error("配置验证失败：")
+            for error in errors:
+                self.cli.print_error(f"  - {error}")
+            self.cli.print_info("\n请通过以下方式配置 LLM：")
+            self.cli.print_info("  1. 设置环境变量: MCP_LLM_BASE_URL, MCP_LLM_MODEL, MCP_LLM_API_KEY")
+            self.cli.print_info("  2. 或编辑 mcp_agent.config.yaml 和 mcp_agent.secrets.yaml")
+            return
+
         async with self.app.run() as running_app:
             self.workflow_manager = WorkflowManager(self.app)
 
             # 初始化工作流
             await self.workflow_manager.initialize(
-                working_dir=WORKING_DIR,
+                working_dir=self._app_config.WORKING_DIR,
             )
 
             # 显示欢迎信息
@@ -83,8 +82,8 @@ class MCPDemoApp:
     def _show_welcome(self):
         """显示欢迎信息"""
         mode_info = (
-            f"[dim]LLM: {LLM_MODEL} @ {LLM_BASE_URL}[/dim]\n"
-            f"[dim]工作目录: {WORKING_DIR}[/dim]\n"
+            f"[dim]LLM: {self._llm_config.model} @ {self._llm_config.base_url}[/dim]\n"
+            f"[dim]工作目录: {self._app_config.WORKING_DIR}[/dim]\n"
         )
         self.cli.show_welcome(extra_info=mode_info)
         self.cli.print_workflow_mode(self.workflow_manager.get_mode().value)
@@ -165,9 +164,9 @@ class MCPDemoApp:
     def _show_status(self):
         """显示系统状态"""
         status = {
-            "工作目录": WORKING_DIR,
-            "LLM 模型": LLM_MODEL,
-            "LLM 地址": LLM_BASE_URL,
+            "工作目录": self._app_config.WORKING_DIR,
+            "LLM 模型": self._llm_config.model,
+            "LLM 地址": self._llm_config.base_url,
             "当前模式": self.workflow_manager.get_mode().value,
             "可用 Agent": list(self.workflow_manager._agents.keys()),
         }
@@ -193,9 +192,9 @@ class MCPDemoApp:
                 # 创建流式 LLM
                 llm = await create_streaming_llm(
                     agent=agent,
-                    base_url=LLM_BASE_URL,
-                    api_key=LLM_API_KEY,
-                    model=LLM_MODEL,
+                    base_url=self._llm_config.base_url,
+                    api_key=self._llm_config.api_key,
+                    model=self._llm_config.model,
                 )
 
                 self.cli.print_thinking()
@@ -207,7 +206,7 @@ class MCPDemoApp:
                         maxTokens=8000,
                         temperature=1,
                         use_history=True,
-                        max_iterations=MAX_TOOL_ROUNDS,
+                        max_iterations=self._app_config.MAX_TOOL_ROUNDS,
                     ),
                     on_content=self.cli.print_streaming_chunk,
                     on_tool_call=self._on_tool_call,
@@ -261,10 +260,10 @@ class MCPDemoApp:
                 if hasattr(self, '_openai_client'):
                     import openai
                     self._openai_client = openai.AsyncOpenAI(
-                        base_url=LLM_BASE_URL,
-                        api_key=LLM_API_KEY,
+                        base_url=self._llm_config.base_url,
+                        api_key=self._llm_config.api_key,
                     )
-                self._model = LLM_MODEL
+                self._model = self._llm_config.model
 
         return CustomOpenAILLM(
             context=context,

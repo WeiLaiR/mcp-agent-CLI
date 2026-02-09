@@ -1,0 +1,47 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+
+# 虚拟环境
+.venv/
+venv/
+ENV/
+env/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# MCP 密钥文件 (包含敏感信息)
+mcp_agent.secrets.yaml
+# 但保留示例文件
+!.secrets.yaml.example
+
+# 临时文件
+nul
+*.log
+
+# 系统文件
+.DS_Store
+Thumbs.db
+
+# Claude Code
+.claude/
+CLAUDE.md
+AGENTS.md
+
+# 测试/覆盖率
+.pytest_cache/
+.coverage
+htmlcov/
+
+# 构建/分发
+build/
+dist/
+*.egg-info/
