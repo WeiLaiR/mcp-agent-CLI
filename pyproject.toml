@@ -1,0 +1,18 @@
+[project]
+name = "mcp-agent-env"
+version = "0.1.0"
+description = "MCP Agent CLI Demo - 使用 mcp-agent 框架重构的 MCP 交互系统"
+readme = "README.md"
+requires-python = ">=3.14"
+dependencies = [
+    "mcp-agent[anthropic,openai]>=0.2.6",
+]
+
+[project.scripts]
+mcp-demo = "src.mcp_demo:main"
+mcp-demo-old = "demo:main"
+
+[tool.uv]
+dev-dependencies = [
+    "ipython>=8.12.3",
+]

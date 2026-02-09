@@ -1,0 +1,294 @@
+"""
+MCP Agent CLI Demo - 使用 mcp-agent 框架重构的主程序
+
+功能特性：
+- 使用 mcp-agent 的 MCPApp 和 Agent 管理 MCP 服务器
+- 保留原有的流式输出体验
+- 支持多种工作流模式（Basic/Orchestrator/Parallel/Router）
+- 保留 Rich CLI 界面
+- 支持自定义 LLM 配置（base_url、model、api_key）
+"""
+
+import asyncio
+import os
+import sys
+from pathlib import Path
+from typing import Optional
+
+# 添加 src 目录到路径
+sys.path.insert(0, str(Path(__file__).parent.parent))
+
+from mcp_agent.app import MCPApp
+from mcp_agent.workflows.llm.augmented_llm import RequestParams
+from mcp_agent.logging.logger import LoggingConfig
+
+from src.cli import CLIInterface
+from src.workflows import WorkflowManager, WorkflowMode
+from src.streaming_llm import create_streaming_llm
+
+
+# ================== 配置 ==================
+# LLM 配置（可通过环境变量覆盖）
+LLM_BASE_URL = os.getenv("MCP_LLM_BASE_URL", "http://192.1.1.4:8586/v1")
+LLM_MODEL = os.getenv("MCP_LLM_MODEL", "GLM-4.7-Flash")
+LLM_API_KEY = os.getenv("MCP_LLM_API_KEY", "ABCDEFG")
+
+# 工作目录
+WORKING_DIR = os.getcwd()
+
+# 最大工具调用轮次
+MAX_TOOL_ROUNDS = 20
+
+# 流式输出超时检测（秒）
+STREAM_TIMEOUT = 12
+
+
+class MCPDemoApp:
+    """MCP Demo 应用主类"""
+
+    def __init__(self):
+        self.app = MCPApp(name="mcp_cli_demo")
+        self.cli = CLIInterface(show_welcome=False)
+        self.workflow_manager: Optional[WorkflowManager] = None
+        self.running = True
+
+    async def run(self):
+        """运行主程序"""
+        async with self.app.run() as running_app:
+            self.workflow_manager = WorkflowManager(self.app)
+
+            # 初始化工作流
+            await self.workflow_manager.initialize(
+                working_dir=WORKING_DIR,
+            )
+
+            # 显示欢迎信息
+            self._show_welcome()
+
+            # 主循环
+            while self.running:
+                try:
+                    await self._process_input()
+                except KeyboardInterrupt:
+                    self.cli.print_warning("收到中断信号，输入 'exit' 退出")
+                except Exception as e:
+                    self.cli.print_error(f"处理输入时出错: {e}")
+
+            # 清理
+            await self.workflow_manager.cleanup()
+
+        # 确保日志正确关闭
+        await LoggingConfig.shutdown()
+
+    def _show_welcome(self):
+        """显示欢迎信息"""
+        mode_info = (
+            f"[dim]LLM: {LLM_MODEL} @ {LLM_BASE_URL}[/dim]\n"
+            f"[dim]工作目录: {WORKING_DIR}[/dim]\n"
+        )
+        self.cli.show_welcome(extra_info=mode_info)
+        self.cli.print_workflow_mode(self.workflow_manager.get_mode().value)
+
+    async def _process_input(self):
+        """处理用户输入"""
+        user_input = self.cli.get_user_input()
+
+        # 空输入跳过（可能是输入错误）
+        if not user_input:
+            return
+
+        # 处理特殊命令
+        if await self._handle_command(user_input):
+            return
+
+        # 处理正常对话
+        await self._process_conversation(user_input)
+
+    async def _handle_command(self, user_input: str) -> bool:
+        """
+        处理特殊命令
+
+        Returns:
+            bool: 如果是命令则返回 True
+        """
+        input_lower = user_input.lower().strip()
+
+        # 退出命令
+        if input_lower in ['quit', 'exit', 'q']:
+            self.cli.print_goodbye()
+            self.running = False
+            return True
+
+        # 帮助命令
+        if input_lower == '/help':
+            self.cli.show_help()
+            return True
+
+        # 清屏命令
+        if input_lower == '/clear':
+            self.cli.clear()
+            return True
+
+        # 显示模式
+        if input_lower == '/mode':
+            self.cli.print_workflow_mode(self.workflow_manager.get_mode().value)
+            return True
+
+        # 显示状态
+        if input_lower == '/status':
+            self._show_status()
+            return True
+
+        # 切换工作流
+        if input_lower.startswith('/workflow'):
+            parts = input_lower.split(maxsplit=1)
+            if len(parts) > 1:
+                new_mode = parts[1].strip().lower()
+                await self._switch_workflow(new_mode)
+            else:
+                self.cli.print_info("可用工作流: basic, orchestrator, parallel, router")
+            return True
+
+        return False
+
+    async def _switch_workflow(self, mode_name: str):
+        """切换工作流模式"""
+        try:
+            mode = WorkflowMode(mode_name)
+            self.workflow_manager.set_mode(mode)
+            self.cli.print_success(f"工作流已切换到: {mode.value}")
+            self.cli.print_workflow_mode(mode.value)
+        except ValueError:
+            self.cli.print_error(f"未知的工作流模式: {mode_name}")
+            self.cli.print_info("可用模式: basic, orchestrator, parallel, router")
+
+    def _show_status(self):
+        """显示系统状态"""
+        status = {
+            "工作目录": WORKING_DIR,
+            "LLM 模型": LLM_MODEL,
+            "LLM 地址": LLM_BASE_URL,
+            "当前模式": self.workflow_manager.get_mode().value,
+            "可用 Agent": list(self.workflow_manager._agents.keys()),
+        }
+        self.cli.print_status(status)
+
+    async def _process_conversation(self, user_input: str):
+        """处理正常对话"""
+        mode = self.workflow_manager.get_mode()
+
+        if mode == WorkflowMode.BASIC:
+            # 基础模式使用流式输出
+            await self._process_with_streaming(user_input)
+        else:
+            # 其他模式暂时使用非流式
+            await self._process_with_workflow(user_input)
+
+    async def _process_with_streaming(self, user_input: str):
+        """使用流式输出处理（基础模式）"""
+        agent = await self.workflow_manager.get_agent("assistant")
+
+        try:
+            async with agent:
+                # 创建流式 LLM
+                llm = await create_streaming_llm(
+                    agent=agent,
+                    base_url=LLM_BASE_URL,
+                    api_key=LLM_API_KEY,
+                    model=LLM_MODEL,
+                )
+
+                self.cli.print_thinking()
+
+                # 使用流式回调
+                result = await llm.generate_str_with_callbacks(
+                    prompt=user_input,
+                    request_params=RequestParams(
+                        maxTokens=8000,
+                        temperature=1,
+                        use_history=True,
+                        max_iterations=MAX_TOOL_ROUNDS,
+                    ),
+                    on_content=self.cli.print_streaming_chunk,
+                    on_tool_call=self._on_tool_call,
+                    on_tool_result=self._on_tool_result,
+                )
+
+                # 刷新缓冲区
+                self.cli.flush_buffer()
+                self.cli.print_response_complete()
+
+        except Exception as e:
+            self.cli.print_error(f"处理对话时出错: {e}")
+
+    async def _on_tool_result(self, tool_name: str, result: str):
+        """工具执行结果回调"""
+        # 截断过长的结果
+        max_display = 500
+        if len(result) > max_display:
+            display = result[:max_display] + f"... (共 {len(result)} 字符)"
+        else:
+            display = result
+
+        self.cli.print_tool_result(display)
+
+    async def _process_with_workflow(self, user_input: str):
+        """使用工作流处理（非基础模式）"""
+        self.cli.print_thinking()
+
+        try:
+            result = await self.workflow_manager.process(
+                user_input=user_input,
+                llm_factory=lambda ctx: self._create_custom_llm(ctx),
+            )
+
+            # 渲染结果
+            self.cli.print_markdown(result)
+            self.cli.print_response_complete()
+
+        except Exception as e:
+            self.cli.print_error(f"工作流处理出错: {e}")
+
+    def _create_custom_llm(self, context):
+        """创建自定义配置的 LLM"""
+        from mcp_agent.workflows.llm.augmented_llm_openai import OpenAIAugmentedLLM
+
+        # 创建 LLM 时注入自定义配置
+        class CustomOpenAILLM(OpenAIAugmentedLLM):
+            def __init__(self, ctx, **kwargs):
+                super().__init__(ctx, **kwargs)
+                # 覆盖 base_url 和模型
+                if hasattr(self, '_openai_client'):
+                    import openai
+                    self._openai_client = openai.AsyncOpenAI(
+                        base_url=LLM_BASE_URL,
+                        api_key=LLM_API_KEY,
+                    )
+                self._model = LLM_MODEL
+
+        return CustomOpenAILLM(
+            context=context,
+        )
+
+    async def _on_tool_call(self, tool_name: str, args: dict):
+        """工具调用回调"""
+        if not self.cli._tool_calls_count:
+            self.cli.print_tool_call_start()
+        self.cli.print_tool_call(tool_name, args)
+
+
+async def main():
+    """主入口"""
+    app = MCPDemoApp()
+
+    try:
+        await app.run()
+    except KeyboardInterrupt:
+        app.cli.print_warning("\n程序已手动中断")
+    except Exception as e:
+        app.cli.print_error(f"\n程序异常退出: {e}")
+        raise
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

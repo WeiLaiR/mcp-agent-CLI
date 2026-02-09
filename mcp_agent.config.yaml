@@ -1,0 +1,27 @@
+$schema: https://raw.githubusercontent.com/lastmile-ai/mcp-agent/refs/heads/main/schema/mcp-agent.config.schema.json
+
+name: mcp_cli_demo
+execution_engine: asyncio
+
+logger:
+  transports: [console]
+  level: warning
+  progress_display: false
+
+otel:
+  enabled: false
+
+mcp:
+  servers:
+    filesystem:
+      command: "npx"
+      args: ["-y", "@modelcontextprotocol/server-filesystem"]
+
+    sequential-thinking:
+      command: "npx"
+      args: ["-y", "@modelcontextprotocol/server-sequential-thinking"]
+
+openai:
+  default_model: "gpt-4o-mini"
+  base_url: null
+
