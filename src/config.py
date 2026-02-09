@@ -33,50 +33,171 @@ class LLMConfig:
         self._config_dir: Optional[Path] = None
 
     def _locate_config_dir(self) -> Path:
-        """定位配置文件目录"""
+        """定位配置文件目录
+
+        对于 npm 全局安装：
+        1. 首先尝试全局用户配置目录
+        2. 如果没有，尝试从当前工作目录向上查找（开发环境）
+        3. 最后返回当前目录
+
+        注意：npm 包中的默认配置（mcp_agent.config.yaml）始终会被加载
+        """
         if self._config_dir is not None:
             return self._config_dir
 
-        # 从当前目录向上查找配置文件
+        import os
+
+        # 1. 检查全局用户配置目录（npm 全局安装时的用户配置）
+        if os.name == 'nt':  # Windows
+            global_config = Path(os.path.expanduser(r'~\AppData\Roaming\mcp-agent-cli'))
+        else:  # Unix-like
+            global_config = Path(os.path.expanduser('~/.local/share/mcp-agent-cli'))
+
+        # 检查全局用户配置目录是否存在用户配置文件
+        if (global_config / "mcp_agent.user.config.yaml").exists():
+            self._config_dir = global_config
+            return global_config
+
+        # 2. 从当前目录向上查找配置文件（开发环境）
         current = Path.cwd()
         for parent in [current] + list(current.parents):
-            if (parent / "mcp_agent.config.yaml").exists():
+            if (parent / "mcp_agent.config.yaml").exists() or \
+               (parent / "mcp_agent.user.config.yaml").exists():
                 self._config_dir = parent
                 return parent
 
-        # 如果找不到，使用当前目录
-        self._config_dir = current
-        return current
+        # 3. 如果都找不到，使用全局配置目录（用户可以在那里创建配置）
+        self._config_dir = global_config
+        return global_config
+
+    def _get_npm_package_dir(self) -> Path:
+        """获取 npm 包安装目录（用于加载默认配置）"""
+        import os
+        import sys
+
+        # 尝试从模块路径定位
+        # 如果是从 npm 安装的，模块应该在 npm 包目录中
+        module_file = Path(__file__).resolve()
+        npm_package_root = module_file.parent.parent
+
+        # 验证是否是 npm 包目录（检查是否有 package.json）
+        if (npm_package_root / "package.json").exists():
+            return npm_package_root
+
+        # 如果找不到，返回空路径
+        return Path()
 
     def _load_yaml_config(self, filename: str) -> dict:
-        """加载 YAML 配置文件"""
+        """加载 YAML 配置文件
+
+        配置加载优先级（从低到高，后面的覆盖前面的）：
+        1. npm 包默认配置（mcp_agent.config.yaml）- 基础配置
+        2. 全局用户配置（~/.local/share/mcp-agent-cli/mcp_agent.user.config.yaml）
+        3. 项目配置（当前工作目录的 mcp_agent.config.yaml 或 mcp_agent.user.config.yaml）
+        4. 密钥配置（mcp_agent.secrets.yaml）- 最高优先级
+        """
         import yaml
+        import os
 
-        config_path = self._locate_config_dir() / filename
-        if not config_path.exists():
-            return {}
+        # 确保 _config_dir 已初始化
+        if self._config_dir is None:
+            self._locate_config_dir()
 
-        try:
-            with open(config_path, "r", encoding="utf-8") as f:
-                return yaml.safe_load(f) or {}
-        except Exception:
-            return {}
+        result = {}
+
+        # 1. 加载 npm 包默认配置（基础配置）
+        npm_package_dir = self._get_npm_package_dir()
+        if npm_package_dir.exists():
+            npm_config = npm_package_dir / "mcp_agent.config.yaml"
+            if npm_config.exists():
+                try:
+                    with open(npm_config, "r", encoding="utf-8") as f:
+                        config = yaml.safe_load(f) or {}
+                        result = self._deep_merge(result, config)
+                except Exception:
+                    pass
+
+        # 2. 加载全局用户配置
+        if os.name == 'nt':  # Windows
+            global_config_dir = Path(os.path.expanduser(r'~\AppData\Roaming\mcp-agent-cli'))
+        else:  # Unix-like
+            global_config_dir = Path(os.path.expanduser('~/.local/share/mcp-agent-cli'))
+
+        global_user_config = global_config_dir / "mcp_agent.user.config.yaml"
+        if global_user_config.exists():
+            try:
+                with open(global_user_config, "r", encoding="utf-8") as f:
+                    config = yaml.safe_load(f) or {}
+                    result = self._deep_merge(result, config)
+            except Exception:
+                pass
+
+        # 3. 加载项目配置（如果与 npm 包配置不同）
+        # 注意：在开发环境中，_config_dir 和 npm_package_dir 可能相同
+        # 但仍然需要加载配置文件
+        project_config = self._config_dir / filename
+        if project_config.exists():
+            try:
+                with open(project_config, "r", encoding="utf-8") as f:
+                    config = yaml.safe_load(f) or {}
+                    result = self._deep_merge(result, config)
+            except Exception:
+                pass
+
+        # 4. 加载密钥配置（最高优先级）
+        # 先检查全局配置目录
+        global_secrets = global_config_dir / "mcp_agent.secrets.yaml"
+        if global_secrets.exists():
+            try:
+                with open(global_secrets, "r", encoding="utf-8") as f:
+                    config = yaml.safe_load(f) or {}
+                    result = self._deep_merge(result, config)
+            except Exception:
+                pass
+
+        # 再检查项目配置目录
+        project_secrets = self._config_dir / "mcp_agent.secrets.yaml"
+        if project_secrets.exists():
+            try:
+                with open(project_secrets, "r", encoding="utf-8") as f:
+                    config = yaml.safe_load(f) or {}
+                    result = self._deep_merge(result, config)
+            except Exception:
+                pass
+
+        return result
+
+    def _deep_merge(self, base: dict, update: dict) -> dict:
+        """深度合并两个字典"""
+        result = base.copy()
+        for key, value in update.items():
+            if key in result and isinstance(result[key], dict) and isinstance(value, dict):
+                result[key] = self._deep_merge(result[key], value)
+            else:
+                result[key] = value
+        return result
 
     def _get_from_config(self) -> dict:
         """从配置文件获取 LLM 配置"""
         config = self._load_yaml_config("mcp_agent.config.yaml")
         secrets = self._load_yaml_config("mcp_agent.secrets.yaml")
 
-        # 合并配置（secrets 优先）
+        # 合并配置（secrets 优先，跳过 null 值）
+        def update_without_null(target: dict, source: dict) -> None:
+            """更新字典，跳过 null 值"""
+            for key, value in source.items():
+                if value is not None:
+                    target[key] = value
+
         llm_config = {}
         if "openai" in config:
-            llm_config.update(config["openai"])
+            update_without_null(llm_config, config["openai"])
         if "llm" in config:
-            llm_config.update(config["llm"])
+            update_without_null(llm_config, config["llm"])
         if "openai" in secrets:
-            llm_config.update(secrets["openai"])
+            update_without_null(llm_config, secrets["openai"])
         if "llm" in secrets:
-            llm_config.update(secrets["llm"])
+            update_without_null(llm_config, secrets["llm"])
 
         return llm_config
 
