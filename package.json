@@ -1,0 +1,46 @@
+{
+  "name": "mcp-agent-cli",
+  "version": "0.1.0",
+  "description": "MCP Agent CLI - 基于 mcp-agent 框架的 AI 代理交互系统，支持流式输出和多种工作流模式",
+  "author": "WeiLaiR",
+  "license": "MIT",
+  "keywords": [
+    "mcp",
+    "mcp-agent",
+    "ai",
+    "agent",
+    "cli",
+    "model-context-protocol"
+  ],
+  "homepage": "https://github.com/WeiLaiR/mcp-agent-CLI#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/WeiLaiR/mcp-agent-CLI.git"
+  },
+  "bugs": {
+    "url": "https://github.com/WeiLaiR/mcp-agent-CLI/issues"
+  },
+  "bin": {
+    "mcp-cli": "./bin/mcp-cli.cmd"
+  },
+  "files": [
+    "bin/",
+    "src/__init__.py",
+    "src/*.py",
+    "scripts/",
+    "runtime/uv.exe",
+    "pyproject.toml",
+    "mcp_agent.config.yaml",
+    "mcp_agent.user.config.yaml",
+    "mcp_agent.secrets.yaml.example",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "postinstall": "node scripts/postinstall.js",
+    "preuninstall": "node scripts/preuninstall.js"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}

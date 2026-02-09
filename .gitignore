@@ -23,6 +23,9 @@ mcp_agent.secrets.yaml
 # 但保留示例文件
 !.secrets.yaml.example
 
+# 用户配置文件
+mcp_agent.user.config.yaml
+
 # 临时文件
 nul
 *.log
@@ -33,7 +36,6 @@ Thumbs.db
 
 # Claude Code
 .claude/
-CLAUDE.md
 AGENTS.md
 
 # 测试/覆盖率
@@ -45,3 +47,14 @@ htmlcov/
 build/
 dist/
 *.egg-info/
+
+# npm
+node_modules/
+package-lock.json
+*.tgz
+
+# uv 运行时（由打包脚本下载，不提交到版本控制）
+runtime/
+
+# 实现方案文档（不提交到版本控制）
+CROSS_PLATFORM_IMPLEMENTATION.md

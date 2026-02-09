@@ -13,6 +13,7 @@ otel:
 
 mcp:
   servers:
+    # 内置 MCP 服务器
     filesystem:
       command: "npx"
       args: ["-y", "@modelcontextprotocol/server-filesystem"]
@@ -20,6 +21,15 @@ mcp:
     sequential-thinking:
       command: "npx"
       args: ["-y", "@modelcontextprotocol/server-sequential-thinking"]
+
+    # 用户可在此添加自定义 MCP 服务器
+    # 示例：
+    # custom-server:
+    #   command: "npx"
+    #   args: ["-y", "your-custom-mcp-server"]
+    #
+    # 另一种方式：在 mcp_agent.user.config.yaml 中添加自定义服务器
+    # 这样可以在更新时保留您的配置
 
 # LLM 配置
 # 可通过环境变量覆盖：MCP_LLM_BASE_URL, MCP_LLM_MODEL, MCP_LLM_API_KEY
