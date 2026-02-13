@@ -139,6 +139,50 @@ llm:
 - Windows: `%APPDATA%\mcp-agent-cli\`
 - Linux/Mac: `~/.local/share/mcp-agent-cli/`
 
+### 工具返回长度限制
+
+为防止工具返回内容过长导致上下文溢出，系统会自动截断过长的返回结果。
+
+**配置方式** (通过环境变量):
+```bash
+# Windows
+set MCP_MAX_TOOL_RESULT_LENGTH=20000  # 默认 20000 字符
+
+# Linux/Mac
+export MCP_MAX_TOOL_RESULT_LENGTH=20000
+```
+
+**建议值**:
+| 限制 | 字符数 | 约 tokens | 适用场景 |
+|------|--------|----------|----------|
+| 保守 | 5000 | ~7.5k | 上下文较小的模型 |
+| **推荐（默认）** | **20000** | **~30k** | **大多数场景** |
+| 宽松 | 50000 | ~75k | 大上下文模型（如 Claude 200k） |
+
+### 上下文管理
+
+系统实现了智能上下文管理，自动压缩对话历史以防止上下文溢出。
+
+**配置项** (通过环境变量):
+
+```bash
+# Windows
+set MCP_MAX_CONTEXT_TOKENS=150000          # 触发压缩的阈值（默认 150000）
+set MCP_TOOL_COMPRESSION_THRESHOLD=500        # 工具消息压缩阈值（默认 500）
+set MCP_CONTEXT_RETENTION_COUNT=2            # 保留最近N次工具返回（默认 2）
+
+# Linux/Mac
+export MCP_MAX_CONTEXT_TOKENS=150000
+export MCP_TOOL_COMPRESSION_THRESHOLD=500
+export MCP_CONTEXT_RETENTION_COUNT=2
+```
+
+**上下文管理策略**:
+
+1. **新对话时**: 自动清理工具调用/返回消息，只保留问答内容
+2. **工具调用过多时**: 压缩过长的工具参数和较早的工具返回
+3. **使用 LLM 压缩**: 保留关键信息，省略冗余细节
+
 ### MCP 服务器
 
 系统已预配置以下 MCP 服务器：

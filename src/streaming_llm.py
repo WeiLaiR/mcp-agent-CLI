@@ -16,6 +16,14 @@ from mcp_agent.workflows.llm.augmented_llm_openai import OpenAIAugmentedLLM
 from mcp_agent.workflows.llm.augmented_llm import RequestParams, MessageT
 from mcp_agent.logging.logger import get_logger
 
+# 导入上下文管理器
+try:
+    from src.context_manager import get_context_manager
+    CONTEXT_MANAGER_AVAILABLE = True
+except ImportError:
+    CONTEXT_MANAGER_AVAILABLE = False
+    get_context_manager = None
+
 
 class StreamingOpenAIAugmentedLLM(OpenAIAugmentedLLM):
     """
@@ -90,6 +98,7 @@ class StreamingOpenAIAugmentedLLM(OpenAIAugmentedLLM):
         on_content: Optional[callable] = None,
         on_tool_call: Optional[callable] = None,
         on_tool_result: Optional[callable] = None,
+        on_context_compression: Optional[callable] = None,
     ) -> str:
         """
         生成响应，并通过回调函数处理流式输出
@@ -100,6 +109,7 @@ class StreamingOpenAIAugmentedLLM(OpenAIAugmentedLLM):
             on_content: 内容回调函数，接收 (content: str)
             on_tool_call: 工具调用回调函数，接收 (tool_name: str, args: dict)
             on_tool_result: 工具结果回调函数，接收 (tool_name: str, result: str)
+            on_context_compression: 上下文压缩回调函数，接收 (compression_type: str, stats: dict)
 
         Returns:
             str: 完整的响应内容
@@ -122,6 +132,27 @@ class StreamingOpenAIAugmentedLLM(OpenAIAugmentedLLM):
 
         # 准备消息
         messages = self._prepare_messages(prompt)
+
+        # 【新增】上下文管理：检查是否需要压缩（新对话时清理历史）
+        if CONTEXT_MANAGER_AVAILABLE and isinstance(prompt, str):
+            context_manager = get_context_manager()
+            # 如果是新对话（只有一条用户消息），清理历史
+            if context_manager.should_compress(messages):
+                old_count = len(messages)
+                messages = context_manager.clean_conversation_history(
+                    messages,
+                    llm_compress_func=lambda p: self._simple_compress(p, client, request_params)
+                )
+                # 如果发生了清理，通知用户
+                if len(messages) < old_count and on_context_compression:
+                    try:
+                        import inspect
+                        if inspect.iscoroutinefunction(on_context_compression):
+                            await on_context_compression("conversation_history", {})
+                        else:
+                            on_context_compression("conversation_history", {})
+                    except Exception:
+                        pass
 
         # 准备 API 参数
         model = getattr(self, "_model", None) or request_params.model or "gpt-4o-mini"
@@ -151,6 +182,30 @@ class StreamingOpenAIAugmentedLLM(OpenAIAugmentedLLM):
         try:
             while iterations < max_iterations:
                 iterations += 1
+
+                # 【新增】上下文管理：检查工具消息是否过多，需要压缩
+                if CONTEXT_MANAGER_AVAILABLE and iterations > 2:
+                    context_manager = get_context_manager()
+                    if context_manager.should_compress(messages):
+                        # 在迭代之间压缩工具相关的消息
+                        old_count = len(messages)
+                        messages = context_manager.compress_tool_messages(
+                            messages,
+                            llm_compress_func=lambda p: self._simple_compress(p, client, request_params)
+                        )
+                        # 如果发生了压缩，通知用户
+                        if len(messages) < old_count and on_context_compression:
+                            try:
+                                stats = context_manager.get_stats().__dict__
+                                import inspect
+                                if inspect.iscoroutinefunction(on_context_compression):
+                                    await on_context_compression("tool_messages", stats)
+                                else:
+                                    on_context_compression("tool_messages", stats)
+                            except Exception:
+                                pass
+                        # 更新 params 中的消息
+                        params["messages"] = messages
 
                 stream = await client.chat.completions.create(**params)
 
@@ -282,6 +337,40 @@ class StreamingOpenAIAugmentedLLM(OpenAIAugmentedLLM):
 
         return full_content
 
+    async def _simple_compress(self, content: str, client, request_params: RequestParams) -> Optional[str]:
+        """
+        简单的压缩辅助函数（使用 LLM）
+
+        Args:
+            content: 要压缩的内容
+            client: OpenAI 客户端
+            request_params: 请求参数
+
+        Returns:
+            压缩后的内容
+        """
+        try:
+            from src.context_manager import get_context_manager
+            context_manager = get_context_manager()
+
+            prompt = context_manager.compression_prompt.format(content=content)
+
+            # 简化调用（非流式，低温度）
+            model = getattr(self, "_model", None) or request_params.model or "GPT‑5.3-Codex"
+            response = await client.chat.completions.create(
+                model=model,
+                messages=[{"role": "user", "content": prompt}],
+                temperature=0.3,
+                max_tokens=3000  # 限制压缩结果的长度
+            )
+
+            if response.choices and response.choices[0].message.content:
+                return response.choices[0].message.content.strip()
+        except Exception as e:
+            logger = get_logger(__name__)
+            logger.warning(f"压缩内容时出错: {e}")
+        return None
+
     def _convert_tools_to_openai(self, mcp_tools):
         """将 MCP 工具转换为 OpenAI 格式"""
         openai_tools = []
@@ -297,15 +386,33 @@ class StreamingOpenAIAugmentedLLM(OpenAIAugmentedLLM):
         return openai_tools
 
     def _format_tool_result(self, result) -> str:
-        """格式化工具执行结果"""
+        """格式化工具执行结果（带长度限制）"""
+        from src.config import get_app_config
+
+        app_config = get_app_config()
+        max_length = app_config.MAX_TOOL_RESULT_LENGTH
+
+        # 提取结果内容
         if hasattr(result, "content"):
             if isinstance(result.content, list):
-                return "\n".join(
+                content = "\n".join(
                     item.text if hasattr(item, "text") else str(item)
                     for item in result.content
                 )
-            return str(result.content)
-        return str(result)
+            else:
+                content = str(result.content)
+        else:
+            content = str(result)
+
+        # 截断过长的内容
+        if len(content) > max_length:
+            truncated = content[:max_length]
+            chars_remaining = len(content) - max_length
+            warning = f"\n\n[⚠️ 内容已截断] 工具返回内容过长（{len(content)} 字符），已截断为 {max_length} 字符。" \
+                      f"剩余 {chars_remaining} 字符未显示。如需查看完整内容，请再次调用相同工具。"
+            return truncated + warning
+
+        return content
 
     def _prepare_messages(self, prompt: Union[str, list]) -> list:
         """准备 API 请求的消息列表"""

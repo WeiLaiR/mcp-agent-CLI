@@ -211,6 +211,7 @@ class MCPDemoApp:
                     on_content=self.cli.print_streaming_chunk,
                     on_tool_call=self._on_tool_call,
                     on_tool_result=self._on_tool_result,
+                    on_context_compression=self._on_context_compression,
                 )
 
                 # 刷新缓冲区
@@ -219,6 +220,10 @@ class MCPDemoApp:
 
         except Exception as e:
             self.cli.print_error(f"处理对话时出错: {e}")
+
+    async def _on_context_compression(self, compression_type: str, stats: dict):
+        """上下文压缩通知回调"""
+        self.cli.print_context_compression(compression_type, stats)
 
     async def _on_tool_result(self, tool_name: str, result: str):
         """工具执行结果回调"""

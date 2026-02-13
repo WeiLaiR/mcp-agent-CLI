@@ -323,3 +323,49 @@ class CLIInterface:
     def print_goodbye(self) -> None:
         """显示告别信息"""
         self.console.print("[yellow]再见～[/yellow]")
+
+    def print_context_compression(
+        self,
+        compression_type: str = "tool_messages",
+        stats: Optional[dict] = None
+    ) -> None:
+        """
+        显示上下文压缩通知 - 类似工具调用的样式
+
+        Args:
+            compression_type: 压缩类型 (tool_messages / conversation_history)
+            stats: 压缩统计信息
+        """
+        if compression_type == "tool_messages":
+            title = "[bold]📦 上下文压缩[/bold]"
+            color = "yellow"
+            content = (
+                f"[{color}]⚡ 上下文过长，已自动压缩工具消息[/]\n\n"
+                f"[dim]✓ 压缩过长的工具调用参数[/]\n"
+                f"[dim]✓ 压缩较早的工具返回结果[/]\n"
+                f"[dim]✓ 保留最近 {stats.get('retention_count', 2)} 次工具返回[/]\n\n"
+                f"[cyan]💡 关键信息已保留，对话可正常继续[/]"
+            )
+        elif compression_type == "conversation_history":
+            title = "[bold]🧹 对话清理[/bold]"
+            color = "blue"
+            content = (
+                f"[{color}]🧹 新对话，已清理历史上下文[/]\n\n"
+                f"[dim]✓ 移除所有工具调用/返回消息[/]\n"
+                f"[dim]✓ 只保留用户问答历史[/]\n\n"
+                f"[cyan]💡 节省 tokens，提升响应速度[/]"
+            )
+        else:
+            title = "[bold]🔄 上下文管理[/bold]"
+            color = "cyan"
+            content = "[cyan]上下文已优化，继续对话...[/]"
+
+        # 使用 Panel 显示压缩通知
+        self.console.print(Panel(
+            content,
+            title=title,
+            title_align="left",
+            border_style=color,
+            box=ROUNDED,
+            padding=(0, 1),
+        ))

@@ -293,6 +293,20 @@ class AppConfig:
     # 流式输出超时检测（秒）
     STREAM_TIMEOUT: int = 12
 
+    # 工具返回最大字符长度（默认 20000 字符，约 3 万 tokens）
+    # 可通过环境变量 MCP_MAX_TOOL_RESULT_LENGTH 覆盖
+    MAX_TOOL_RESULT_LENGTH: int = int(os.environ.get("MCP_MAX_TOOL_RESULT_LENGTH", "20000"))
+
+    # 上下文管理配置
+    # 最大上下文 token 数（超过则触发压缩）
+    MAX_CONTEXT_TOKENS: int = int(os.environ.get("MCP_MAX_CONTEXT_TOKENS", "150000"))
+
+    # 工具消息压缩阈值（字符数，超过则可能被压缩）
+    TOOL_MESSAGE_COMPRESSION_THRESHOLD: int = int(os.environ.get("MCP_TOOL_COMPRESSION_THRESHOLD", "500"))
+
+    # 保留最近 N 次工具返回不压缩
+    CONTEXT_RETENTION_COUNT: int = int(os.environ.get("MCP_CONTEXT_RETENTION_COUNT", "2"))
+
 
 # 全局单例
 _app_config = AppConfig()
