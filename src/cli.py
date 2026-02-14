@@ -113,7 +113,7 @@ class CLIInterface:
         )
 
         config_info = (
-            f"[dim]支持工作流: Basic | Orchestrator | Parallel | Router[/dim]\n"
+            f"[dim]支持工作流: [bold cyan]Basic[/bold cyan] | [bold cyan]Orchestrator[/bold cyan] | [bold cyan]Parallel[/bold cyan] | [bold cyan]Router[/bold cyan][/dim]\n"
         )
 
         self.console.print(Panel(
@@ -122,7 +122,7 @@ class CLIInterface:
         ))
         self.console.print(
             "输入 [bold cyan]exit[/bold cyan] / [bold cyan]quit[/bold cyan] / [bold cyan]q[/bold cyan] 退出\n"
-            "输入 [bold cyan]/workflow <name>[/bold cyan] 切换工作流模式\n"
+            "输入 [bold cyan]/workflow[/bold cyan] 切换工作流模式\n"
             "输入 [bold cyan]/help[/bold cyan] 查看更多命令\n"
         )
         self.console.print("─" * 70)
@@ -268,23 +268,38 @@ class CLIInterface:
 
     def print_response_complete(self) -> None:
         """显示响应完成"""
-        self.console.print("\n[dim]─ 回复完成 ─[/dim]\n")
+        self.console.print("\n[dim]──[/dim] 响应完成 [dim]──[/dim]\n")
 
     def print_error(self, error: str) -> None:
         """显示错误信息"""
-        self.console.print(f"[bold red]错误: {error}[/bold red]")
+        from rich.text import Text
+        text = Text()
+        text.append("错误: ", style="bold red")
+        text.append(error)
+        self.console.print(text)
 
     def print_warning(self, warning: str) -> None:
         """显示警告信息"""
-        self.console.print(f"[bold yellow]⚠️ {warning}[/bold yellow]")
+        from rich.text import Text
+        text = Text()
+        text.append("⚠️ ", style="bold yellow")
+        text.append(warning)
+        self.console.print(text)
 
     def print_info(self, info: str) -> None:
         """显示信息"""
-        self.console.print(f"[dim]{info}[/dim]")
+        from rich.text import Text
+        text = Text()
+        text.append(info, style="dim")
+        self.console.print(text)
 
     def print_success(self, message: str) -> None:
         """显示成功信息"""
-        self.console.print(f"[bold green]✓ {message}[/bold green]")
+        from rich.text import Text
+        text = Text()
+        text.append("✓ ", style="bold green")
+        text.append(message)
+        self.console.print(text)
 
     def print_markdown(self, markdown_text: str) -> None:
         """
@@ -316,9 +331,62 @@ class CLIInterface:
 
         self.console.print(status_table)
 
-    def print_workflow_mode(self, mode: str) -> None:
+    def print_workflow_mode(self, mode: str, current_mode: str = None) -> None:
         """显示当前工作流模式"""
-        self.console.print(f"[dim]当前工作流模式: [cyan]{mode}[/cyan][/dim]")
+        current = current_mode or mode
+        self.console.print(f"[dim]当前工作流模式: [bold green]{current}[/bold green][/dim]\n")
+
+    def show_workflow_menu(self, current_mode: str) -> Optional[str]:
+        """
+        显示工作流选择菜单
+
+        Returns:
+            选择的模式名称，如果用户取消则返回 None
+        """
+        modes = [
+            ("basic", "基础模式", "单 Agent + 流式输出", "★"),
+            ("orchestrator", "编排器", "动态规划 + 多 Agent", "★★"),
+            ("parallel", "并行模式", "多 Agent 并行分析", "★★"),
+            ("router", "路由模式", "智能任务分流", "★★"),
+        ]
+
+        self.console.print("\n[bold cyan]📋 选择工作流模式[/bold cyan]")
+
+        for i, (mode_id, name, desc, stars) in enumerate(modes, 1):
+            is_current = (mode_id == current_mode)
+            current_mark = "[bold green]→[/bold green] " if is_current else "  "
+            star_color = "yellow" if is_current else "dim"
+            self.console.print(
+                f"  {current_mark}[bold cyan]{i}.[/bold cyan] {name}\n"
+                f"      [dim]{desc}[/dim]\n"
+                f"      [{star_color}]{stars}[/{star_color}]"
+            )
+
+        self.console.print("\n[dim]使用 [bold cyan]1-4[/bold cyan] 数字键切换，[bold cyan]0/Q[/bold cyan] 取消[/dim]\n")
+
+        import sys
+        try:
+            while True:
+                sys.stdout.write("\033[K> ")  # 显示提示符
+                sys.stdout.flush()
+                choice = sys.stdin.readline().strip().lower()
+
+                if not choice or choice in ('0', 'q', 'quit', 'exit'):
+                    self.console.print("[dim]已取消[/dim]")
+                    return None
+                elif choice.isdigit() and '1' <= choice <= str(len(modes)):
+                    selected_mode = modes[int(choice) - 1][0]
+                    self.console.print(f"[bold green]✓ 已切换到: {selected_mode}[/bold green]\n")
+                    return selected_mode
+                else:
+                    self.console.print("[yellow]⚠️ 无效选择，请输入 1-4 或 0 取消[/]")
+        except (EOFError, KeyboardInterrupt):
+            self.console.print("\n[dim]已取消[/dim]")
+            return None
+
+    def clear(self) -> None:
+        """清屏"""
+        self.console.clear()
 
     def print_goodbye(self) -> None:
         """显示告别信息"""

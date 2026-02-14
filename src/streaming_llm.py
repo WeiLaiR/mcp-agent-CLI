@@ -56,6 +56,16 @@ class StreamingOpenAIAugmentedLLM(OpenAIAugmentedLLM):
         self._custom_model = model
         self._custom_client: Optional[AsyncOpenAI] = None
 
+        # 【关键】更新 context.config.openai，确保工作流模式使用正确的配置
+        context = kwargs.get('context')
+        if context and hasattr(context, 'config') and hasattr(context.config, 'openai'):
+            if api_key:
+                context.config.openai.api_key = api_key
+            if base_url:
+                context.config.openai.base_url = base_url
+            if model:
+                context.config.openai.default_model = model
+
         # 调用父类初始化（传递 agent 参数）
         super().__init__(agent=agent, **kwargs)
 

@@ -58,3 +58,4 @@ runtime/
 
 # 实现方案文档（不提交到版本控制）
 CROSS_PLATFORM_IMPLEMENTATION.md
+MCP_IMPLEMENTATION_TODO.md

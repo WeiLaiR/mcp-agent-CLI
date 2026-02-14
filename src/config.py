@@ -205,11 +205,14 @@ class LLMConfig:
     def base_url(self) -> str:
         """获取 LLM Base URL"""
         if self._base_url is None:
-            # 优先级 1: 环境变量
+            # 优先级 1: MCP_LLM_* 环境变量（向后兼容）
             if self.ENV_BASE_URL in os.environ:
                 self._base_url = os.environ[self.ENV_BASE_URL]
+            # 优先级 2: OPENAI_* 环境变量（mcp-agent 标准）
+            elif self.ENV_OPENAI_BASE_URL in os.environ:
+                self._base_url = os.environ[self.ENV_OPENAI_BASE_URL]
             else:
-                # 优先级 2: 配置文件
+                # 优先级 3: 配置文件
                 config = self._get_from_config()
                 self._base_url = config.get("base_url") or self.DEFAULT_BASE_URL
 
@@ -219,11 +222,14 @@ class LLMConfig:
     def model(self) -> str:
         """获取 LLM 模型名称"""
         if self._model is None:
-            # 优先级 1: 环境变量
+            # 优先级 1: MCP_LLM_* 环境变量（向后兼容）
             if self.ENV_MODEL in os.environ:
                 self._model = os.environ[self.ENV_MODEL]
+            # 优先级 2: OPENAI_* 环境变量（mcp-agent 标准）
+            elif self.ENV_OPENAI_MODEL in os.environ:
+                self._model = os.environ[self.ENV_OPENAI_MODEL]
             else:
-                # 优先级 2: 配置文件
+                # 优先级 3: 配置文件
                 config = self._get_from_config()
                 self._model = config.get("model") or config.get("default_model") or self.DEFAULT_MODEL
 
@@ -233,11 +239,14 @@ class LLMConfig:
     def api_key(self) -> Optional[str]:
         """获取 LLM API Key"""
         if self._api_key is None:
-            # 优先级 1: 环境变量
+            # 优先级 1: MCP_LLM_* 环境变量（向后兼容）
             if self.ENV_API_KEY in os.environ:
                 self._api_key = os.environ[self.ENV_API_KEY]
+            # 优先级 2: OPENAI_* 环境变量（mcp-agent 标准）
+            elif self.ENV_OPENAI_API_KEY in os.environ:
+                self._api_key = os.environ[self.ENV_OPENAI_API_KEY]
             else:
-                # 优先级 2: 配置文件
+                # 优先级 3: 配置文件
                 config = self._get_from_config()
                 self._api_key = config.get("api_key") or self.DEFAULT_API_KEY
 

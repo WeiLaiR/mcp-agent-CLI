@@ -31,13 +31,8 @@ mcp:
     # 另一种方式：在 mcp_agent.user.config.yaml 中添加自定义服务器
     # 这样可以在更新时保留您的配置
 
-# LLM 配置
-# 可通过环境变量覆盖：MCP_LLM_BASE_URL, MCP_LLM_MODEL, MCP_LLM_API_KEY
+# LLM 配置（本项目使用的配置段）
+# 环境变量覆盖方式：MCP_LLM_BASE_URL, MCP_LLM_MODEL, MCP_LLM_API_KEY
 llm:
-  base_url: http://192.1.1.4:8586/v1          # LLM API 地址，如: http://192.1.1.4:8586/v1
-  model: "GLM-4.7-Flash"    # 默认模型名称
-
-# 保留 openai 配置段以兼容 mcp-agent
-openai:
-  default_model: "GPT‑5.3-Codex"
-  base_url: null
+  base_url: http://192.168.1.4:8586/v1
+  model: "GLM-4.7-Flash"

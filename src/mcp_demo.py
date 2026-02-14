@@ -54,7 +54,30 @@ class MCPDemoApp:
             return
 
         async with self.app.run() as running_app:
-            self.workflow_manager = WorkflowManager(self.app)
+            # 更新 LLM 配置：将 MCP_LLM_* 配置映射到 mcp-agent 的 openai 配置
+            # mcp-agent 框架使用 context.config.openai 读取配置
+            if hasattr(self.app.context, 'config') and hasattr(self.app.context.config, 'openai'):
+                self.app.context.config.openai.api_key = self._llm_config.api_key
+                self.app.context.config.openai.base_url = self._llm_config.base_url
+                self.app.context.config.openai.default_model = self._llm_config.model
+
+                # 同时更新环境变量（确保 mcp-agent 的其他组件也能读取）
+                import os
+                if self._llm_config.api_key:
+                    os.environ['OPENAI_API_KEY'] = self._llm_config.api_key
+                if self._llm_config.base_url:
+                    os.environ['OPENAI_BASE_URL'] = self._llm_config.base_url
+                if self._llm_config.model:
+                    os.environ['OPENAI_DEFAULT_MODEL'] = self._llm_config.model
+
+            self.workflow_manager = WorkflowManager(self.app, cli=self.cli)
+
+            # 设置 LLM 配置到工作流管理器
+            self.workflow_manager.set_llm_config(
+                base_url=self._llm_config.base_url,
+                api_key=self._llm_config.api_key,
+                model=self._llm_config.model,
+            )
 
             # 初始化工作流
             await self.workflow_manager.initialize(
@@ -145,7 +168,12 @@ class MCPDemoApp:
                 new_mode = parts[1].strip().lower()
                 await self._switch_workflow(new_mode)
             else:
-                self.cli.print_info("可用工作流: basic, orchestrator, parallel, router")
+                # 显示工作流选择菜单
+                from src.workflows import WorkflowMode
+                current_mode = self.workflow_manager.get_mode().value
+                selected_mode = self.cli.show_workflow_menu(current_mode)
+                if selected_mode:
+                    await self._switch_workflow(selected_mode)
             return True
 
         return False
@@ -241,38 +269,27 @@ class MCPDemoApp:
         self.cli.print_thinking()
 
         try:
-            result = await self.workflow_manager.process(
-                user_input=user_input,
-                llm_factory=lambda ctx: self._create_custom_llm(ctx),
-            )
+            result = await self.workflow_manager.process(user_input=user_input)
 
             # 渲染结果
             self.cli.print_markdown(result)
             self.cli.print_response_complete()
 
         except Exception as e:
+            import traceback
             self.cli.print_error(f"工作流处理出错: {e}")
+            self.cli.print_info("💡 尝试使用基础模式重试...")
 
-    def _create_custom_llm(self, context):
-        """创建自定义配置的 LLM"""
-        from mcp_agent.workflows.llm.augmented_llm_openai import OpenAIAugmentedLLM
-
-        # 创建 LLM 时注入自定义配置
-        class CustomOpenAILLM(OpenAIAugmentedLLM):
-            def __init__(self, ctx, **kwargs):
-                super().__init__(ctx, **kwargs)
-                # 覆盖 base_url 和模型
-                if hasattr(self, '_openai_client'):
-                    import openai
-                    self._openai_client = openai.AsyncOpenAI(
-                        base_url=self._llm_config.base_url,
-                        api_key=self._llm_config.api_key,
-                    )
-                self._model = self._llm_config.model
-
-        return CustomOpenAILLM(
-            context=context,
-        )
+            try:
+                # 降级到基础模式
+                await self._process_with_streaming(user_input)
+            except Exception as fallback_error:
+                self.cli.print_error(f"基础模式也失败: {fallback_error}")
+                self.cli.print_error("=" * 50)
+                self.cli.print_error("完整错误堆栈：")
+                traceback_str = "".join(traceback.format_exception(type(e), e, e.__traceback__))
+                self.cli.print_error(traceback_str)
+                self.cli.print_error("=" * 50)
 
     async def _on_tool_call(self, tool_name: str, args: dict):
         """工具调用回调"""
