@@ -38,6 +38,9 @@ Thumbs.db
 .claude/
 AGENTS.md
 
+# playwright-cli skill 运行时数据
+.playwright-cli/
+
 # 测试/覆盖率
 .pytest_cache/
 .coverage

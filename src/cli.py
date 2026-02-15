@@ -28,8 +28,8 @@ from rich.syntax import Syntax
 class CLIInterface:
     """CLI 交互界面"""
 
-    # 工具名称到用户友好描述的映射
-    TOOL_DESCRIPTIONS = {
+    # 默认工具描述映射（作为降级方案）
+    DEFAULT_TOOL_DESCRIPTIONS = {
         # 文件系统工具
         "read_file": ("📄 读取文件", "blue"),
         "write_file": ("✏️ 写入文件", "green"),
@@ -53,14 +53,124 @@ class CLIInterface:
         "analyze": ("🔬 分析内容", "purple"),
     }
 
+    # Emoji 映射（根据工具类型）
+    EMOJI_MAP = {
+        # 文件操作
+        "read": "📄", "write": "✏️", "create": "📁", "delete": "🗑️",
+        "move": "🔄", "copy": "📋", "list": "📋", "search": "🔍",
+        "file": "📄", "directory": "📁", "dir": "📁", "info": "ℹ️",
+        # 思考和分析
+        "think": "🧠", "analyze": "🔬", "reason": "🤔",
+        # 执行和操作
+        "execute": "⚡", "run": "▶️", "call": "📞",
+        # 通用
+        "get": "📥", "set": "📤", "fetch": "📥",
+    }
+
+    # 颜色映射（根据工具类型）
+    COLOR_MAP = {
+        "read": "blue", "write": "green", "create": "cyan",
+        "delete": "red", "move": "yellow", "list": "cyan",
+        "search": "blue", "think": "magenta", "analyze": "purple",
+        "execute": "yellow", "get": "blue", "set": "green",
+    }
+
     def __init__(self, show_welcome: bool = True):
         self.console = Console()
         self._line_buffer = ""
         self._content_displayed = False
         self._tool_calls_count = 0
+        # 动态工具描述（初始化时使用默认值）
+        self._tool_descriptions = self.DEFAULT_TOOL_DESCRIPTIONS.copy()
 
         if show_welcome:
             self.show_welcome()
+
+    async def update_tool_descriptions(self, agent) -> int:
+        """
+        从 Agent 动态获取并更新工具描述
+
+        Args:
+            agent: MCP Agent 实例
+
+        Returns:
+            成功更新的工具数量
+        """
+        try:
+            tools_list = await agent.list_tools()
+            if not tools_list or not tools_list.tools:
+                return 0
+
+            updated_count = 0
+            for tool in tools_list.tools:
+                tool_name = tool.name
+                tool_desc = tool.description or ""
+
+                # 生成友好的显示名称和颜色
+                display_info = self._generate_tool_description(tool_name, tool_desc)
+                self._tool_descriptions[tool_name] = display_info
+                updated_count += 1
+
+            return updated_count
+
+        except Exception as e:
+            # 保持使用默认描述，静默失败
+            return 0
+
+    def _generate_tool_description(self, tool_name: str, tool_description: str) -> tuple[str, str]:
+        """
+        根据工具名称和描述生成友好的显示信息
+
+        Args:
+            tool_name: 工具名称
+            tool_description: 工具原始描述
+
+        Returns:
+            (显示名称, 颜色)
+        """
+        # 首先检查默认映射
+        if tool_name in self.DEFAULT_TOOL_DESCRIPTIONS:
+            return self.DEFAULT_TOOL_DESCRIPTIONS[tool_name]
+
+        # 根据工具名称自动生成
+        name_lower = tool_name.lower()
+
+        # 查找匹配的 emoji
+        emoji = "🔧"  # 默认
+        for keyword, icon in self.EMOJI_MAP.items():
+            if keyword in name_lower:
+                emoji = icon
+                break
+
+        # 查找匹配的颜色
+        color = "yellow"  # 默认
+        for keyword, col in self.COLOR_MAP.items():
+            if keyword in name_lower:
+                color = col
+                break
+
+        # 尝试从描述中提取中文名称（如果有）
+        display_name = f"{emoji} {tool_name}"
+        if tool_description:
+            # 如果描述是中文，直接使用；否则使用工具名
+            if any('\u4e00' <= c <= '\u9fff' for c in tool_description[:20]):
+                # 有中文字符，使用描述的前几个字符
+                short_desc = tool_description[:15]
+                display_name = f"{emoji} {short_desc}"
+            else:
+                # 英文描述，使用工具名
+                display_name = f"{emoji} {tool_name}"
+
+        return (display_name, color)
+
+    def get_tool_descriptions(self) -> dict[str, tuple[str, str]]:
+        """
+        获取当前工具描述映射（用于调试）
+
+        Returns:
+            工具描述字典 {name: (display_name, color)}
+        """
+        return self._tool_descriptions.copy()
 
     def _get_tool_display_info(self, tool_name: str) -> tuple[str, str]:
         """
@@ -69,7 +179,7 @@ class CLIInterface:
         Returns:
             (显示名称, 颜色)
         """
-        return self.TOOL_DESCRIPTIONS.get(
+        return self._tool_descriptions.get(
             tool_name,
             (f"🔧 {tool_name}", "yellow")  # 默认显示
         )
@@ -138,6 +248,7 @@ class CLIInterface:
             ("/workflow", "切换工作流模式 (basic/orchestrator/parallel/router)"),
             ("/mode", "显示当前工作流模式"),
             ("/status", "显示系统状态"),
+            ("/tokens", "显示 Token 使用统计"),
             ("/help", "显示此帮助信息"),
             ("/clear", "清屏"),
         ]

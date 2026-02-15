@@ -1,8 +1,8 @@
 """
-自定义流式 AugmentedLLM 实现
+流式 AugmentedLLM 实现 - 基于 mcp-agent 框架优化
 
-mcp-agent 原生的 OpenAIAugmentedLLM 不支持流式输出，
-这个模块通过继承并扩展来实现流式功能。
+扩展 mcp-agent 的 OpenAIAugmentedLLM 以支持流式输出。
+此实现复用框架的配置和工具管理，仅添加流式功能。
 """
 
 import json
@@ -10,7 +10,7 @@ import asyncio
 from typing import Any, Optional, Union
 
 from openai import AsyncOpenAI
-from openai.types.chat import ChatCompletion, ChatCompletionChunk
+from openai.types.chat import ChatCompletionChunk
 
 from mcp_agent.workflows.llm.augmented_llm_openai import OpenAIAugmentedLLM
 from mcp_agent.workflows.llm.augmented_llm import RequestParams, MessageT
@@ -29,7 +29,8 @@ class StreamingOpenAIAugmentedLLM(OpenAIAugmentedLLM):
     """
     支持流式输出的 OpenAI Augmented LLM
 
-    扩展了原生 OpenAIAugmentedLLM，添加流式输出功能。
+    扩展原生 OpenAIAugmentedLLM，添加流式输出功能。
+    保留自定义 LLM 配置支持（base_url、api_key、model）。
     """
 
     def __init__(
@@ -50,13 +51,12 @@ class StreamingOpenAIAugmentedLLM(OpenAIAugmentedLLM):
             model: 自定义模型名称
             **kwargs: 其他参数传递给父类
         """
-        # 保存自定义配置
+        # 保存自定义配置（用于兼容）
         self._custom_base_url = base_url
         self._custom_api_key = api_key
         self._custom_model = model
-        self._custom_client: Optional[AsyncOpenAI] = None
 
-        # 【关键】更新 context.config.openai，确保工作流模式使用正确的配置
+        # 更新 context.config.openai（如果 context 可用）
         context = kwargs.get('context')
         if context and hasattr(context, 'config') and hasattr(context.config, 'openai'):
             if api_key:
@@ -66,40 +66,8 @@ class StreamingOpenAIAugmentedLLM(OpenAIAugmentedLLM):
             if model:
                 context.config.openai.default_model = model
 
-        # 调用父类初始化（传递 agent 参数）
+        # 调用父类初始化
         super().__init__(agent=agent, **kwargs)
-
-        # 如果需要，覆盖 OpenAI 客户端
-        if base_url or api_key:
-            self._setup_custom_client(base_url, api_key)
-
-        # 如果需要，覆盖模型
-        if model:
-            self._model = model
-
-    def _setup_custom_client(self, base_url: Optional[str], api_key: Optional[str]):
-        """设置自定义 OpenAI 客户端"""
-        client_kwargs = {}
-        if base_url:
-            client_kwargs["base_url"] = base_url
-        if api_key:
-            client_kwargs["api_key"] = api_key
-
-        self._custom_client = AsyncOpenAI(**client_kwargs)
-
-        # 覆盖父类的 _openai_client
-        if hasattr(self, "_openai_client"):
-            self._openai_client = self._custom_client
-
-    def _get_openai_client(self) -> AsyncOpenAI:
-        """获取 OpenAI 客户端"""
-        if self._custom_client:
-            return self._custom_client
-        # 使用父类的客户端
-        if hasattr(self, "_openai_client"):
-            return self._openai_client
-        # 回退到创建新客户端
-        return AsyncOpenAI()
 
     async def generate_str_with_callbacks(
         self,
@@ -127,33 +95,40 @@ class StreamingOpenAIAugmentedLLM(OpenAIAugmentedLLM):
         logger = get_logger(__name__)
 
         if request_params is None:
-            request_params = RequestParams()
+            request_params = self.default_request_params or RequestParams()
 
-        # 获取工具列表（从 agent）
+        # 获取工具列表
         tools = None
         if hasattr(self, "agent") and self.agent:
             try:
                 tools_list = await self.agent.list_tools()
                 if tools_list and tools_list.tools:
-                    # 转换为 OpenAI 格式
-                    tools = self._convert_tools_to_openai(tools_list.tools)
+                    tools = [
+                        {
+                            "type": "function",
+                            "function": {
+                                "name": tool.name,
+                                "description": tool.description or "",
+                                "parameters": tool.inputSchema,
+                            }
+                        }
+                        for tool in tools_list.tools
+                    ]
             except Exception as e:
                 logger.warning(f"Failed to get tools: {e}")
 
         # 准备消息
-        messages = self._prepare_messages(prompt)
+        messages = self._prepare_messages_with_history(prompt, request_params)
 
-        # 【新增】上下文管理：检查是否需要压缩（新对话时清理历史）
+        # 上下文管理：检查是否需要压缩
         if CONTEXT_MANAGER_AVAILABLE and isinstance(prompt, str):
             context_manager = get_context_manager()
-            # 如果是新对话（只有一条用户消息），清理历史
             if context_manager.should_compress(messages):
                 old_count = len(messages)
                 messages = context_manager.clean_conversation_history(
                     messages,
-                    llm_compress_func=lambda p: self._simple_compress(p, client, request_params)
+                    llm_compress_func=lambda p: self._simple_compress(p, request_params)
                 )
-                # 如果发生了清理，通知用户
                 if len(messages) < old_count and on_context_compression:
                     try:
                         import inspect
@@ -164,9 +139,11 @@ class StreamingOpenAIAugmentedLLM(OpenAIAugmentedLLM):
                     except Exception:
                         pass
 
-        # 准备 API 参数
-        model = getattr(self, "_model", None) or request_params.model or "gpt-4o-mini"
+        # 获取模型和客户端
+        model = self._get_model(request_params)
+        client = self._get_openai_client()
 
+        # 准备 API 参数
         params = {
             "model": model,
             "messages": messages,
@@ -182,10 +159,7 @@ class StreamingOpenAIAugmentedLLM(OpenAIAugmentedLLM):
         if request_params.maxTokens is not None:
             params["max_tokens"] = request_params.maxTokens
 
-        client = self._get_openai_client()
-
         full_content = ""
-        tool_calls_buffer = {}
         iterations = 0
         max_iterations = getattr(request_params, "max_iterations", 10)
 
@@ -193,17 +167,15 @@ class StreamingOpenAIAugmentedLLM(OpenAIAugmentedLLM):
             while iterations < max_iterations:
                 iterations += 1
 
-                # 【新增】上下文管理：检查工具消息是否过多，需要压缩
+                # 上下文管理：工具消息过多时压缩
                 if CONTEXT_MANAGER_AVAILABLE and iterations > 2:
                     context_manager = get_context_manager()
                     if context_manager.should_compress(messages):
-                        # 在迭代之间压缩工具相关的消息
                         old_count = len(messages)
                         messages = context_manager.compress_tool_messages(
                             messages,
-                            llm_compress_func=lambda p: self._simple_compress(p, client, request_params)
+                            llm_compress_func=lambda p: self._simple_compress(p, request_params)
                         )
-                        # 如果发生了压缩，通知用户
                         if len(messages) < old_count and on_context_compression:
                             try:
                                 stats = context_manager.get_stats().__dict__
@@ -214,14 +186,16 @@ class StreamingOpenAIAugmentedLLM(OpenAIAugmentedLLM):
                                     on_context_compression("tool_messages", stats)
                             except Exception:
                                 pass
-                        # 更新 params 中的消息
                         params["messages"] = messages
 
                 stream = await client.chat.completions.create(**params)
 
                 current_content = ""
                 current_tool_calls = {}
+                iteration_input_tokens = 0
+                iteration_output_tokens = 0
 
+                # 处理流式响应
                 async for chunk in stream:
                     if not chunk.choices:
                         continue
@@ -253,9 +227,14 @@ class StreamingOpenAIAugmentedLLM(OpenAIAugmentedLLM):
                                 if tc.function.arguments:
                                     current_tool_calls[idx]["arguments"] += tc.function.arguments or ""
 
-                # 如果有工具调用，执行它们
+                    # 记录 token 使用（流式响应的最后一块包含 usage 信息）
+                    if hasattr(chunk, 'usage') and chunk.usage:
+                        iteration_input_tokens = chunk.usage.prompt_tokens or 0
+                        iteration_output_tokens = chunk.usage.completion_tokens or 0
+
+                # 处理工具调用
                 if current_tool_calls:
-                    # 构建新的消息列表
+                    # 构建助手消息
                     assistant_message = {
                         "role": "assistant",
                         "content": current_content or None,
@@ -274,11 +253,10 @@ class StreamingOpenAIAugmentedLLM(OpenAIAugmentedLLM):
                             }
                             assistant_message["tool_calls"].append(tool_call_entry)
 
-                            # 回调通知工具调用（支持 async 回调）
+                            # 回调通知工具调用
                             if on_tool_call:
                                 try:
                                     args = json.loads(tc_data["arguments"])
-                                    # 检查是否是 async 函数
                                     import inspect
                                     if inspect.iscoroutinefunction(on_tool_call):
                                         await on_tool_call(tc_data["name"], args)
@@ -289,20 +267,28 @@ class StreamingOpenAIAugmentedLLM(OpenAIAugmentedLLM):
 
                     messages.append(assistant_message)
 
-                    # 执行工具调用
+                    # 执行工具调用 - 使用框架的 execute_tool_call
                     for tc_data in current_tool_calls.values():
                         if tc_data["name"]:
                             try:
-                                # 使用 agent 的 call_tool 方法
-                                result = await self.agent.call_tool(
-                                    tc_data["name"],
-                                    json.loads(tc_data["arguments"]) if tc_data["arguments"] else {}
+                                # 使用框架的工具执行方法
+                                from openai.types.chat import ChatCompletionMessageToolCall
+
+                                tool_call = ChatCompletionMessageToolCall(
+                                    id=tc_data["id"],
+                                    type="function",
+                                    function={
+                                        "name": tc_data["name"],
+                                        "arguments": tc_data["arguments"]
+                                    }
                                 )
 
-                                # 格式化结果
-                                result_str = self._format_tool_result(result)
+                                tool_result = await self.execute_tool_call(tool_call)
 
-                                # 回调通知工具结果（支持 async 回调）
+                                # 格式化结果
+                                result_str = self._format_tool_result_content(tool_result)
+
+                                # 回调通知工具结果
                                 if on_tool_result:
                                     import inspect
                                     if inspect.iscoroutinefunction(on_tool_result):
@@ -337,7 +323,36 @@ class StreamingOpenAIAugmentedLLM(OpenAIAugmentedLLM):
                     continue
                 else:
                     # 没有工具调用，结束循环
+                    # 记录本次迭代的 token 使用
+                    if self.context and self.context.token_counter:
+                        try:
+                            await self.context.token_counter.record_usage(
+                                input_tokens=iteration_input_tokens,
+                                output_tokens=iteration_output_tokens,
+                                model_name=params.get("model", self._custom_model or "unknown"),
+                                provider=self.provider,
+                            )
+                        except Exception:
+                            pass  # 静默失败，不影响正常对话
                     break
+
+                # 记录 token 使用（有工具调用的情况）
+                if self.context and self.context.token_counter and (iteration_input_tokens or iteration_output_tokens):
+                    try:
+                        await self.context.token_counter.record_usage(
+                            input_tokens=iteration_input_tokens,
+                            output_tokens=iteration_output_tokens,
+                            model_name=params.get("model", self._custom_model or "unknown"),
+                            provider=self.provider,
+                        )
+                    except Exception:
+                        pass  # 静默失败，不影响正常对话
+
+                # 更新框架的历史记录
+                if request_params.use_history:
+                    from mcp_agent.workflows.llm.multipart_converter_openai import OpenAIConverter
+                    framework_messages = OpenAIConverter.convert_mixed_messages_to_openai(messages)
+                    self.history.set(framework_messages)
 
         except Exception as e:
             error_msg = f"\n[错误] LLM 调用失败: {str(e)}"
@@ -347,31 +362,122 @@ class StreamingOpenAIAugmentedLLM(OpenAIAugmentedLLM):
 
         return full_content
 
-    async def _simple_compress(self, content: str, client, request_params: RequestParams) -> Optional[str]:
-        """
-        简单的压缩辅助函数（使用 LLM）
+    def _prepare_messages_with_history(
+        self,
+        prompt: Union[str, list],
+        request_params: RequestParams
+    ) -> list:
+        """准备包含历史记录的消息列表"""
+        messages = []
 
-        Args:
-            content: 要压缩的内容
-            client: OpenAI 客户端
-            request_params: 请求参数
+        # 添加系统提示
+        system_prompt = self.instruction or request_params.systemPrompt
+        if system_prompt:
+            messages.append({
+                "role": "system",
+                "content": system_prompt
+            })
 
-        Returns:
-            压缩后的内容
-        """
+        # 添加历史消息
+        if request_params.use_history:
+            history = self.history.get()
+            for msg in history:
+                if isinstance(msg, dict):
+                    messages.append(msg)
+                elif hasattr(msg, "role"):
+                    msg_dict = {"role": msg.role}
+                    if hasattr(msg, "content") and msg.content:
+                        msg_dict["content"] = msg.content
+                    if hasattr(msg, "tool_calls") and msg.tool_calls:
+                        msg_dict["tool_calls"] = msg.tool_calls
+                    if hasattr(msg, "tool_call_id") and msg.tool_call_id:
+                        msg_dict["tool_call_id"] = msg.tool_call_id
+                    if hasattr(msg, "name") and msg.name:
+                        msg_dict["name"] = msg.name
+                    messages.append(msg_dict)
+
+        # 添加当前用户消息
+        if isinstance(prompt, str):
+            messages.append({"role": "user", "content": prompt})
+        elif isinstance(prompt, list):
+            messages.extend(prompt)
+        else:
+            messages.append({"role": "user", "content": str(prompt)})
+
+        return messages
+
+    def _get_model(self, request_params: RequestParams) -> str:
+        """获取模型名称 - 优先使用自定义配置"""
+        # 优先级：自定义 model > request_params > 框架默认值
+        if self._custom_model:
+            return self._custom_model
+        if request_params and request_params.model:
+            return request_params.model
+        # 尝试使用框架的 select_model
+        if hasattr(self, 'select_model'):
+            try:
+                import asyncio
+                loop = asyncio.get_event_loop()
+                if loop.is_running():
+                    # 如果在异步上下文中，使用 create_task
+                    task = asyncio.create_task(self.select_model(request_params))
+                    return task
+            except Exception:
+                pass
+        # 降级到框架默认值
+        if hasattr(self, 'default_request_params') and self.default_request_params:
+            return self.default_request_params.model or "gpt-4o-mini"
+        return "gpt-4o-mini"
+
+    def _get_openai_client(self) -> AsyncOpenAI:
+        """获取 OpenAI 客户端 - 优先使用自定义配置"""
+        client_kwargs = {}
+
+        # 优先使用自定义配置
+        if self._custom_base_url:
+            client_kwargs["base_url"] = self._custom_base_url
+        elif self.context and hasattr(self.context, 'config'):
+            config = self.get_provider_config(self.context)
+            if config and config.base_url:
+                client_kwargs["base_url"] = config.base_url
+
+        if self._custom_api_key:
+            client_kwargs["api_key"] = self._custom_api_key
+        elif self.context and hasattr(self.context, 'config'):
+            config = self.get_provider_config(self.context)
+            if config and config.api_key:
+                client_kwargs["api_key"] = config.api_key
+
+        # 添加其他框架配置
+        if self.context and hasattr(self.context, 'config'):
+            config = self.get_provider_config(self.context)
+            if config:
+                if hasattr(config, "http_client") and config.http_client:
+                    client_kwargs["http_client"] = config.http_client
+                if hasattr(config, "default_headers") and config.default_headers:
+                    client_kwargs["default_headers"] = config.default_headers
+
+        return AsyncOpenAI(**client_kwargs)
+
+    async def _simple_compress(self, content: str, request_params: RequestParams) -> Optional[str]:
+        """简单的压缩辅助函数（使用 LLM）"""
         try:
-            from src.context_manager import get_context_manager
-            context_manager = get_context_manager()
+            if not CONTEXT_MANAGER_AVAILABLE:
+                return None
 
+            context_manager = get_context_manager()
             prompt = context_manager.compression_prompt.format(content=content)
 
+            # 获取模型和客户端
+            model = self._get_model(request_params)
+            client = self._get_openai_client()
+
             # 简化调用（非流式，低温度）
-            model = getattr(self, "_model", None) or request_params.model or "GPT‑5.3-Codex"
             response = await client.chat.completions.create(
                 model=model,
                 messages=[{"role": "user", "content": prompt}],
                 temperature=0.3,
-                max_tokens=3000  # 限制压缩结果的长度
+                max_tokens=3000
             )
 
             if response.choices and response.choices[0].message.content:
@@ -381,21 +487,7 @@ class StreamingOpenAIAugmentedLLM(OpenAIAugmentedLLM):
             logger.warning(f"压缩内容时出错: {e}")
         return None
 
-    def _convert_tools_to_openai(self, mcp_tools):
-        """将 MCP 工具转换为 OpenAI 格式"""
-        openai_tools = []
-        for tool in mcp_tools:
-            openai_tools.append({
-                "type": "function",
-                "function": {
-                    "name": tool.name,
-                    "description": tool.description or "",
-                    "parameters": tool.inputSchema,
-                }
-            })
-        return openai_tools
-
-    def _format_tool_result(self, result) -> str:
+    def _format_tool_result_content(self, result) -> str:
         """格式化工具执行结果（带长度限制）"""
         from src.config import get_app_config
 
@@ -409,6 +501,8 @@ class StreamingOpenAIAugmentedLLM(OpenAIAugmentedLLM):
                     item.text if hasattr(item, "text") else str(item)
                     for item in result.content
                 )
+            elif isinstance(result.content, str):
+                content = result.content
             else:
                 content = str(result.content)
         else:
@@ -423,15 +517,6 @@ class StreamingOpenAIAugmentedLLM(OpenAIAugmentedLLM):
             return truncated + warning
 
         return content
-
-    def _prepare_messages(self, prompt: Union[str, list]) -> list:
-        """准备 API 请求的消息列表"""
-        if isinstance(prompt, str):
-            return [{"role": "user", "content": prompt}]
-        elif isinstance(prompt, list):
-            return prompt
-        else:
-            return [{"role": "user", "content": str(prompt)}]
 
 
 async def create_streaming_llm(
@@ -452,7 +537,7 @@ async def create_streaming_llm(
     Returns:
         StreamingOpenAIAugmentedLLM 实例
     """
-    # 直接传递 agent 给构造函数
+    # 直接传递参数给构造函数
     llm = StreamingOpenAIAugmentedLLM(
         agent=agent,
         base_url=base_url,

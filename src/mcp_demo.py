@@ -84,6 +84,14 @@ class MCPDemoApp:
                 working_dir=self._app_config.WORKING_DIR,
             )
 
+            # 动态更新工具描述（从 MCP 服务器获取）
+            agent = await self.workflow_manager.get_agent("assistant")
+            async with agent:
+                updated_count = await self.cli.update_tool_descriptions(agent)
+                if updated_count > 0:
+                    # 工具描述已更新，可以在日志中看到
+                    pass
+
             # 显示欢迎信息
             self._show_welcome()
 
@@ -161,6 +169,11 @@ class MCPDemoApp:
             self._show_status()
             return True
 
+        # 显示 Token 使用统计
+        if input_lower == '/tokens':
+            await self._show_token_usage()
+            return True
+
         # 切换工作流
         if input_lower.startswith('/workflow'):
             parts = input_lower.split(maxsplit=1)
@@ -200,6 +213,44 @@ class MCPDemoApp:
         }
         self.cli.print_status(status)
 
+    async def _show_token_usage(self):
+        """显示 Token 使用统计"""
+        token_counter = self.app.context.token_counter
+        if not token_counter:
+            self.cli.print_info("Token 计数器未启用")
+            return
+
+        try:
+            # 获取应用级别的 token 使用
+            app_usage = await token_counter.get_app_usage()
+            if app_usage:
+                # 使用 Rich 风格的格式化输出
+                self.cli.print_info(
+                    f"📊 Token 使用统计\n"
+                    f"  输入 Tokens: {app_usage.input_tokens:,}\n"
+                    f"  输出 Tokens: {app_usage.output_tokens:,}\n"
+                    f"  总计 Tokens: {app_usage.total_tokens:,}\n"
+                    f"  模型: {app_usage.model_name or '未知'}"
+                )
+
+                # 获取完整摘要（包括成本）
+                summary = await token_counter.get_summary()
+                if summary.cost > 0:
+                    self.cli.print_info(f"💰 估算成本: ${summary.cost:.6f} USD")
+
+                # 显示按模型分解
+                if summary.model_usage:
+                    self.cli.print_info("\n📋 按 Model 分解:")
+                    for model_key, model_summary in summary.model_usage.items():
+                        self.cli.print_info(
+                            f"  {model_key}: {model_summary.usage.total_tokens:,} tokens "
+                            f"(${model_summary.cost:.6f})"
+                        )
+            else:
+                self.cli.print_info("暂无 Token 使用记录")
+        except Exception as e:
+            self.cli.print_error(f"获取 Token 使用信息时出错: {e}")
+
     async def _process_conversation(self, user_input: str):
         """处理正常对话"""
         mode = self.workflow_manager.get_mode()
@@ -217,7 +268,7 @@ class MCPDemoApp:
 
         try:
             async with agent:
-                # 创建流式 LLM
+                # 创建流式 LLM - 传递 LLM 配置
                 llm = await create_streaming_llm(
                     agent=agent,
                     base_url=self._llm_config.base_url,
@@ -246,12 +297,33 @@ class MCPDemoApp:
                 self.cli.flush_buffer()
                 self.cli.print_response_complete()
 
+                # 显示本次对话的 Token 使用
+                await self._show_conversation_tokens()
+
         except Exception as e:
             self.cli.print_error(f"处理对话时出错: {e}")
 
     async def _on_context_compression(self, compression_type: str, stats: dict):
         """上下文压缩通知回调"""
         self.cli.print_context_compression(compression_type, stats)
+
+    async def _show_conversation_tokens(self):
+        """显示最近一次对话的 Token 使用情况"""
+        token_counter = self.app.context.token_counter
+        if not token_counter:
+            return
+
+        try:
+            # 获取当前使用情况（最近一次 LLM 调用）
+            current_usage = await token_counter.get_current_usage()
+            if current_usage and current_usage.total_tokens > 0:
+                self.cli.print_info(
+                    f"📊 本次对话: {current_usage.total_tokens:,} tokens "
+                    f"(输入 {current_usage.input_tokens:,} / 输出 {current_usage.output_tokens:,})"
+                )
+        except Exception as e:
+            # 静默失败，不影响正常对话流程
+            pass
 
     async def _on_tool_result(self, tool_name: str, result: str):
         """工具执行结果回调"""

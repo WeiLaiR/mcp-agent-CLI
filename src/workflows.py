@@ -6,27 +6,27 @@
 - Orchestrator 模式（规划-执行）
 - 并行处理模式
 - 路由模式
+
+精简说明：
+- 使用框架工厂函数创建工作流
+- 通过自定义 LLM 工厂适配器保留自定义配置支持
 """
 
-from typing import Optional, Any, Callable
+from typing import Optional, Callable
 from enum import Enum
 import asyncio
-import os
 
 from mcp_agent.app import MCPApp
 from mcp_agent.agents.agent import Agent
-from mcp_agent.workflows.llm.augmented_llm_openai import OpenAIAugmentedLLM
 from mcp_agent.workflows.llm.augmented_llm import AugmentedLLM, RequestParams
 from mcp_agent.workflows.factory import (
     AgentSpec,
+    agent_from_spec,
     create_orchestrator as _create_orchestrator,
     create_parallel_llm as _create_parallel_llm,
     create_router_llm as _create_router_llm,
 )
-from mcp_agent.workflows.orchestrator.orchestrator import Orchestrator, OrchestratorOverrides
-from mcp_agent.workflows.parallel.parallel_llm import ParallelLLM
-from mcp_agent.workflows.router.router_llm_openai import OpenAILLMRouter
-
+from mcp_agent.workflows.parallel.fan_in import FanInInput
 
 # 导入项目自定义的流式LLM
 from src.streaming_llm import StreamingOpenAIAugmentedLLM
@@ -71,17 +71,16 @@ class WorkflowManager:
         """
         创建自定义的 LLM 工厂函数
 
-        这个工厂函数使用项目的自定义配置（base_url, api_key, model）
-        而不是依赖 mcp-agent 框架的默认配置
+        使用项目自定义的 StreamingOpenAIAugmentedLLM，支持自定义 LLM 配置
         """
+        config = self._llm_config or {}
+
         def factory(agent: Agent) -> AugmentedLLM:
-            # 使用项目自定义的 StreamingOpenAIAugmentedLLM
-            # 它支持自定义 base_url, api_key, model
             return StreamingOpenAIAugmentedLLM(
                 agent=agent,
-                base_url=self._llm_config.get("base_url") if self._llm_config else None,
-                api_key=self._llm_config.get("api_key") if self._llm_config else None,
-                model=self._llm_config.get("model") if self._llm_config else None,
+                base_url=config.get("base_url"),
+                api_key=config.get("api_key"),
+                model=config.get("model"),
                 context=self.app.context,
             )
         return factory
@@ -267,37 +266,27 @@ class WorkflowManager:
         """
         编排器模式处理
 
-        使用自定义 Orchestrator，支持自定义 LLM 配置
+        使用框架工厂函数创建 Orchestrator，支持自定义 LLM 配置
         """
         try:
-            # 创建自定义 LLM 工厂
             llm_factory = self._create_custom_llm_factory()
 
-            # 将 AgentSpec 转换为 Agent 实例
-            from mcp_agent.workflows.factory import agent_from_spec
-            available_agents = [
-                agent_from_spec(spec, context=self.app.context)
-                for spec in self._agent_specs.values()
-            ]
-
-            # 创建 Orchestrator 实例，使用自定义工厂
-            self._orchestrator = Orchestrator(
-                llm_factory=llm_factory,
+            # 使用框架工厂函数创建 Orchestrator
+            self._orchestrator = _create_orchestrator(
+                available_agents=list(self._agent_specs.values()),
+                llm_factory=llm_factory,  # 注入自定义 LLM 工厂
                 name="cli_orchestrator",
-                available_agents=available_agents,
                 plan_type="iterative",  # 迭代式规划
                 context=self.app.context,
             )
 
-            # 设置请求参数
             request_params = RequestParams(
                 maxTokens=4000,
-                max_iterations=5,  # 限制迭代次数
-                use_history=False,  # Orchestrator 手动管理上下文
+                max_iterations=5,
+                use_history=False,
                 temperature=0.7,
             )
 
-            # 使用 Orchestrator 处理
             async with self._orchestrator:
                 result = await self._orchestrator.generate_str(
                     user_input,
@@ -308,7 +297,6 @@ class WorkflowManager:
 
         except Exception as e:
             error_msg = str(e)
-            # 检查是否是上下文长度或兼容性问题
             is_context_error = (
                 "validation" in error_msg.lower()
                 or "ChatCompletion" in error_msg
@@ -322,7 +310,6 @@ class WorkflowManager:
                 self.cli.print_warning("⚠️  Orchestrator 模式遇到上下文限制")
                 self.cli.print_info("💡 切换到基础模式处理...")
 
-            # 重新抛出异常，让上层处理降级
             raise
 
     async def _process_parallel(
@@ -333,47 +320,30 @@ class WorkflowManager:
         """
         并行模式处理
 
-        使用自定义 ParallelLLM，支持自定义 LLM 配置
+        使用框架工厂函数创建 ParallelLLM，支持自定义 LLM 配置
         """
         try:
-            from mcp_agent.workflows.factory import agent_from_spec
-            from mcp_agent.workflows.parallel.fan_in import FanInInput
-
-            # 创建自定义 LLM 工厂
             llm_factory = self._create_custom_llm_factory()
 
-            # 转换 fan_in AgentSpec 为 Agent
-            fan_in_spec = self._agent_specs["assistant"]
-            fan_in_agent = agent_from_spec(fan_in_spec, context=self.app.context)
-
-            # 转换 fan_out AgentSpecs 为 Agents
-            fan_out_specs = [
-                self._agent_specs["researcher"],
-                self._agent_specs["analyst"],
-            ]
-            fan_out_agents = [
-                agent_from_spec(spec, context=self.app.context)
-                for spec in fan_out_specs
-            ]
-
-            # 创建 ParallelLLM 实例
-            parallel_instance = ParallelLLM(
-                fan_in_agent=fan_in_agent,
-                fan_out_agents=fan_out_agents,
+            # 使用框架工厂函数创建 ParallelLLM
+            parallel_instance = _create_parallel_llm(
+                fan_in=self._agent_specs["assistant"],  # fan_in 使用 AgentSpec
+                fan_out=[
+                    self._agent_specs["researcher"],
+                    self._agent_specs["analyst"],
+                ],  # fan_out 使用 AgentSpec 列表
                 name="cli_parallel",
-                llm_factory=llm_factory,
+                llm_factory=llm_factory,  # 注入自定义 LLM 工厂
                 context=self.app.context,
             )
 
-            # 设置请求参数
             request_params = RequestParams(
                 maxTokens=4000,
                 max_iterations=10,
-                use_history=False,  # Parallel 模式通常不使用历史
+                use_history=False,
                 temperature=0.7,
             )
 
-            # 使用 Parallel LLM 处理
             async with parallel_instance:
                 result = await parallel_instance.generate_str(
                     user_input,
@@ -405,22 +375,21 @@ class WorkflowManager:
         """
         路由模式处理
 
-        使用自定义 Router，支持自定义 LLM 配置
+        注意：框架的 create_router_llm 不支持 llm_factory 参数，
+        因此保持手动创建 Router 以支持自定义 LLM 配置。
         """
         try:
-            from mcp_agent.workflows.factory import agent_from_spec
             from mcp_agent.workflows.router.router_llm import LLMRouter
 
-            # 创建自定义 LLM 工厂
             llm_factory = self._create_custom_llm_factory()
 
-            # 转换 AgentSpecs 为 Agents
+            # 使用框架的 agent_from_spec 转换 AgentSpec
             agents = [
                 agent_from_spec(spec, context=self.app.context)
                 for spec in self._agent_specs.values()
             ]
 
-            # 创建 Router 实例
+            # 创建 Router（使用自定义 LLM 工厂）
             router = LLMRouter(
                 name="cli_router",
                 llm_factory=llm_factory,
@@ -429,24 +398,22 @@ class WorkflowManager:
             )
             await router.initialize()
 
-            # 使用 Router 进行路由决策
+            # 路由决策
             route_results = await router.route(user_input, top_k=1)
 
             if not route_results:
                 return "无法确定合适的处理 Agent"
 
-            # 获取最佳匹配
             top_result = route_results[0]
 
-            # 检查路由结果类型
+            # 检查路由结果并处理
             if hasattr(top_result, 'category') and top_result.category == "agent":
-                # 获取选中的 Agent 名称
                 agent_name = top_result.result.name if hasattr(top_result.result, 'name') else str(top_result.result)
 
                 if self.cli:
                     self.cli.print_info(f"🎯 路由选择: {agent_name}")
 
-                # 使用选中的 Agent 处理请求
+                # 使用选中的 AgentSpec 创建临时 Agent
                 if agent_name in self._agent_specs:
                     selected_spec = self._agent_specs[agent_name]
                     temp_agent = Agent(
@@ -463,7 +430,6 @@ class WorkflowManager:
                     )
 
                     async with temp_agent:
-                        # 使用自定义 LLM 工厂而不是默认的 OpenAIAugmentedLLM
                         llm = llm_factory(temp_agent)
                         result = await llm.generate_str(user_input, request_params=request_params)
 
@@ -482,7 +448,6 @@ class WorkflowManager:
             )
 
             async with agent:
-                # 使用自定义 LLM 工厂
                 llm = llm_factory(agent)
                 result = await llm.generate_str(user_input, request_params=request_params)
 
